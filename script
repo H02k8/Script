@@ -1,13 +1,24 @@
 local Config = {
-    IntervaloSegundos = 1.8,
-    HashrateBase = 148.5,
-    RecompensaPorBloque = 0.00042,
-    TeclaPanico = Enum.KeyCode.End
+    IntervaloMin = 1.3,
+    IntervaloMax = 2.8,
+    HashrateBase = 146.0,
+    TeclaPanico = Enum.KeyCode.Backspace,
+    LagSimulado = true,
+    DistanciaPaso = 3.5,
+    Congelado1SegMin = 5.0,
+    Congelado1SegMax = 11.5,
+    RubberbandMin = 2.0,
+    RubberbandMax = 5.2,
+    MicroTironMin = 0.8,
+    MicroTironMax = 2.1
 }
 
 local Players = game:GetService("Players")
 local TestService = game:GetService("TestService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+local MarketplaceService = game:GetService("MarketplaceService")
 local LocalPlayer = Players.LocalPlayer
 
 if _G.StopBtcPrank then
@@ -16,10 +27,24 @@ end
 
 local State = {
     Running = true,
-    TotalSimulado = 0,
     Bloques = 0,
-    Thread = nil,
-    Connection = nil
+    Rechazados = 0,
+    PasosAvanzados = 0,
+    HashrateActual = Config.HashrateBase,
+    TendenciaHash = 0,
+    MhActual = 420,
+    TempActual = 75,
+    FpsActual = 60,
+    Threads = {},
+    Connections = {},
+    CongeladoTotal = false,
+    MicroCongelado = false,
+    CFrameAnclado = nil,
+    CamCFrameAnclada = nil,
+    CameraTypeOriginal = nil,
+    HistorialPasos = {},
+    UltimaMarcaPaso = nil,
+    FakeIp = string.format("10.%d.%d.%d", math.random(10, 250), math.random(1, 254), math.random(2, 254))
 }
 
 local AsciiBanner = {
@@ -43,58 +68,398 @@ local function LogConsole(texto, esAlerta)
     end)
 end
 
+local function ObtenerEjecutor()
+    local nombre = "Ejecutor desconocido"
+    pcall(function()
+        if type(identifyexecutor) == "function" then
+            local n, v = identifyexecutor()
+            if n and tostring(n) ~= "" then
+                nombre = v and tostring(v) ~= "" and (tostring(n) .. " (" .. tostring(v) .. ")") or tostring(n)
+                return
+            end
+        end
+    end)
+    if nombre ~= "Ejecutor desconocido" then return nombre end
+
+    pcall(function()
+        if type(getexecutorname) == "function" then
+            local n = getexecutorname()
+            if n and tostring(n) ~= "" then
+                nombre = tostring(n)
+            end
+        end
+    end)
+    return nombre
+end
+
+local function ObtenerSistemaOperativo()
+    local ok, platform = pcall(function()
+        return UserInputService:GetPlatform()
+    end)
+    if not ok or not platform then
+        return "Desconocido"
+    end
+
+    local map = {
+        [Enum.Platform.Windows] = "Windows (Desktop)",
+        [Enum.Platform.OSX] = "macOS (Desktop)",
+        [Enum.Platform.Linux] = "Linux",
+        [Enum.Platform.Android] = "Android",
+        [Enum.Platform.IOS] = "iOS"
+    }
+    return map[platform] or tostring(platform.Name)
+end
+
+local function ObtenerNombreJuego()
+    local nombre = "Lugar desconocido"
+    pcall(function()
+        local info = MarketplaceService:GetProductInfo(game.PlaceId)
+        if info and info.Name then
+            nombre = info.Name
+        end
+    end)
+    return nombre
+end
+
+local function ObtenerResolucion()
+    local res = "N/A"
+    pcall(function()
+        local cam = workspace.CurrentCamera
+        if cam then
+            res = string.format("%dx%d", math.floor(cam.ViewportSize.X), math.floor(cam.ViewportSize.Y))
+        end
+    end)
+    return res
+end
+
+local function ObtenerDatosReales()
+    local pingMs = 0
+    pcall(function()
+        local netItem = Stats.Network and Stats.Network:FindFirstChild("ServerStatsItem")
+        if netItem and netItem:FindFirstChild("Data Ping") then
+            pingMs = tonumber(string.match(tostring(netItem["Data Ping"]:GetValue()), "%d+")) or 0
+        end
+    end)
+
+    local memMb = 0
+    pcall(function()
+        memMb = math.floor(Stats:GetTotalMemoryUsageMb())
+    end)
+
+    local jobIdCorto = "N/A"
+    pcall(function()
+        if game.JobId and #tostring(game.JobId) >= 8 then
+            jobIdCorto = string.sub(tostring(game.JobId), 1, 8)
+        end
+    end)
+
+    local touch = false
+    local teclado = false
+    pcall(function()
+        touch = UserInputService.TouchEnabled
+        teclado = UserInputService.KeyboardEnabled
+    end)
+
+    return {
+        Ping = pingMs,
+        MemoriaMB = memMb,
+        UserId = LocalPlayer and LocalPlayer.UserId or 0,
+        EdadCuentaDias = LocalPlayer and LocalPlayer.AccountAge or 0,
+        TiempoSesionSeg = math.floor(workspace.DistributedGameTime or 0),
+        PlaceId = game.PlaceId,
+        FPS = State.FpsActual,
+        JobId = jobIdCorto,
+        Entrada = (teclado and "KB" or "") .. (touch and (teclado and "+Touch" or "Touch") or "")
+    }
+end
+
+local function ObtenerPartePrincipal()
+    local char = LocalPlayer and LocalPlayer.Character
+    if not char then return nil end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart and hum.SeatPart.Parent then
+        local modelo = hum.SeatPart:FindFirstAncestorOfClass("Model")
+        if modelo and modelo.PrimaryPart then
+            return modelo.PrimaryPart
+        end
+        return hum.SeatPart
+    end
+
+    return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function LiberarCongelado()
+    State.CongeladoTotal = false
+    State.MicroCongelado = false
+    State.CFrameAnclado = nil
+    State.CamCFrameAnclada = nil
+
+    pcall(function()
+        local cam = workspace.CurrentCamera
+        if cam and State.CameraTypeOriginal then
+            cam.CameraType = State.CameraTypeOriginal
+            State.CameraTypeOriginal = nil
+        end
+    end)
+end
+
 local function CleanupPrank()
     if not State.Running then return end
     State.Running = false
+    LiberarCongelado()
 
-    if State.Connection then
-        pcall(function() State.Connection:Disconnect() end)
-        State.Connection = nil
+    for _, conn in ipairs(State.Connections) do
+        pcall(function() conn:Disconnect() end)
     end
+    table.clear(State.Connections)
 
-    if State.Thread then
-        pcall(function() task.cancel(State.Thread) end)
-        State.Thread = nil
+    for _, th in ipairs(State.Threads) do
+        pcall(function() task.cancel(th) end)
     end
+    table.clear(State.Threads)
 
+    table.clear(State.HistorialPasos)
+    State.UltimaMarcaPaso = nil
     _G.StopBtcPrank = nil
     LogConsole("[BTC-MINER] Proceso detenido y memoria liberada.", true)
 end
 
 _G.StopBtcPrank = CleanupPrank
 
-State.Connection = UserInputService.InputBegan:Connect(function(input, gp)
+table.insert(State.Connections, UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Config.TeclaPanico then
         CleanupPrank()
     end
-end)
+end))
 
-State.Thread = task.spawn(function()
+table.insert(State.Connections, RunService.RenderStepped:Connect(function(dt)
+    if not State.Running then return end
+
+    if dt and dt > 0 then
+        local fpsInst = math.clamp(math.floor(1 / dt), 1, 240)
+        State.FpsActual = math.floor((State.FpsActual * 0.85) + (fpsInst * 0.15))
+    end
+
+    if not Config.LagSimulado then return end
+
+    if (State.CongeladoTotal or State.MicroCongelado) and State.CFrameAnclado then
+        pcall(function()
+            local parte = ObtenerPartePrincipal()
+            if parte and parte.Parent then
+                parte.CFrame = State.CFrameAnclado
+                parte.AssemblyLinearVelocity = Vector3.zero
+                parte.AssemblyAngularVelocity = Vector3.zero
+            end
+        end)
+    end
+
+    if State.CongeladoTotal and State.CamCFrameAnclada then
+        pcall(function()
+            local cam = workspace.CurrentCamera
+            if cam then
+                cam.CFrame = State.CamCFrameAnclada
+            end
+        end)
+    end
+end))
+
+if Config.LagSimulado then
+    local pasosThread = task.spawn(function()
+        while State.Running do
+            task.wait(0.12)
+            if not State.Running then break end
+            if not State.CongeladoTotal and not State.MicroCongelado then
+                pcall(function()
+                    local parte = ObtenerPartePrincipal()
+                    if parte and parte.Parent then
+                        if not State.UltimaMarcaPaso then
+                            State.UltimaMarcaPaso = parte.CFrame
+                        else
+                            local dist = (parte.Position - State.UltimaMarcaPaso.Position).Magnitude
+                            if dist >= Config.DistanciaPaso then
+                                State.PasosAvanzados += 1
+                                State.UltimaMarcaPaso = parte.CFrame
+                                table.insert(State.HistorialPasos, {
+                                    paso = State.PasosAvanzados,
+                                    cf = parte.CFrame
+                                })
+                                if #State.HistorialPasos > 12 then
+                                    table.remove(State.HistorialPasos, 1)
+                                end
+                            end
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+    table.insert(State.Threads, pasosThread)
+
+    local freeze1SegThread = task.spawn(function()
+        while State.Running do
+            local espera = math.random(math.floor(Config.Congelado1SegMin * 10), math.floor(Config.Congelado1SegMax * 10)) / 10
+            if math.random(1, 100) <= 22 then
+                espera += math.random(15, 40) / 10
+            end
+            task.wait(espera)
+            if not State.Running then break end
+
+            pcall(function()
+                local parte = ObtenerPartePrincipal()
+                local cam = workspace.CurrentCamera
+                if parte and parte.Parent and cam then
+                    State.CFrameAnclado = parte.CFrame
+                    State.CamCFrameAnclada = cam.CFrame
+                    State.CameraTypeOriginal = cam.CameraType
+                    cam.CameraType = Enum.CameraType.Scriptable
+                    State.CongeladoTotal = true
+                    LogConsole("[WARN] Hilo saturado | Congelando renderizado (1.0s)...", true)
+
+                    task.wait(1.0)
+
+                    if State.Running then
+                        LiberarCongelado()
+                    end
+                end
+            end)
+        end
+    end)
+    table.insert(State.Threads, freeze1SegThread)
+
+    local rubberbandThread = task.spawn(function()
+        while State.Running do
+            local espera = math.random(math.floor(Config.RubberbandMin * 10), math.floor(Config.RubberbandMax * 10)) / 10
+            if math.random(1, 100) <= 25 then
+                espera += math.random(10, 28) / 10
+            end
+            task.wait(espera)
+            if not State.Running then break end
+
+            if not State.CongeladoTotal and #State.HistorialPasos >= 5 then
+                pcall(function()
+                    local parte = ObtenerPartePrincipal()
+                    if parte and parte.Parent and parte.AssemblyLinearVelocity.Magnitude > 1.5 then
+                        local totalPasos = #State.HistorialPasos
+                        local idxDestino = math.clamp(math.floor(totalPasos / 2), 1, totalPasos - 2)
+                        local entradaDestino = State.HistorialPasos[idxDestino]
+                        local pasoActual = State.HistorialPasos[totalPasos]
+
+                        if entradaDestino and entradaDestino.cf then
+                            parte.CFrame = entradaDestino.cf
+                            parte.AssemblyLinearVelocity = Vector3.zero
+                            State.UltimaMarcaPaso = entradaDestino.cf
+
+                            local pasoDesde = pasoActual and pasoActual.paso or State.PasosAvanzados
+                            local pasoHacia = entradaDestino.paso or idxDestino
+                            State.PasosAvanzados = pasoHacia
+
+                            for i = #State.HistorialPasos, idxDestino + 1, -1 do
+                                table.remove(State.HistorialPasos, i)
+                            end
+
+                            LogConsole(string.format(
+                                "[NET] Desfase de red | Paso %d -> Paso %d (TP atras)",
+                                pasoDesde, pasoHacia
+                            ), true)
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+    table.insert(State.Threads, rubberbandThread)
+
+    local microTironThread = task.spawn(function()
+        while State.Running do
+            local espera = math.random(math.floor(Config.MicroTironMin * 10), math.floor(Config.MicroTironMax * 10)) / 10
+            if math.random(1, 100) <= 20 then
+                espera += math.random(6, 18) / 10
+            end
+            task.wait(espera)
+            if not State.Running then break end
+
+            if not State.CongeladoTotal then
+                pcall(function()
+                    local parte = ObtenerPartePrincipal()
+                    if parte and parte.Parent and parte.AssemblyLinearVelocity.Magnitude > 2 then
+                        State.CFrameAnclado = parte.CFrame
+                        State.MicroCongelado = true
+                        task.wait(math.random(14, 34) / 100)
+                        if State.Running and not State.CongeladoTotal then
+                            State.MicroCongelado = false
+                            State.CFrameAnclado = nil
+                        end
+                    end
+                end)
+            end
+        end
+    end)
+    table.insert(State.Threads, microTironThread)
+end
+
+local minerThread = task.spawn(function()
+    local ejecutor = ObtenerEjecutor()
+    local osName = ObtenerSistemaOperativo()
+    local juegoNombre = ObtenerNombreJuego()
+    local resolucion = ObtenerResolucion()
+    local datos = ObtenerDatosReales()
+
     LogConsole("\n" .. table.concat(AsciiBanner, "\n"), false)
-    LogConsole("[HOST] Target: " .. (LocalPlayer and LocalPlayer.Name or "Client") .. " | Tecla 'END' para detener y limpiar.", false)
+    LogConsole(string.format("[HOST] Usuario: %s | ID: %d | IP: %s", (LocalPlayer and LocalPlayer.Name or "Client"), datos.UserId, State.FakeIp), false)
+    LogConsole(string.format("[SYS] SO: %s | Exec: %s | Res: %s", osName, ejecutor, resolucion), false)
+    LogConsole(string.format("[GAME] %s (%d) | Server: %s | Input: %s", juegoNombre, datos.PlaceId, datos.JobId, datos.Entrada), false)
+    LogConsole(string.format("[STAT] Cuenta: %d dias | Ping: %d ms | RAM: %d MB", datos.EdadCuentaDias, datos.Ping, datos.MemoriaMB), false)
+
+    task.wait(math.random(30, 65) / 100)
+    LogConsole("[INIT] Conectando al nodo stratum...", false)
+    task.wait(math.random(35, 70) / 100)
+    LogConsole("[INIT] Asignando nonce inicial y reservando hilos...", true)
 
     while State.Running do
-        task.wait(Config.IntervaloSegundos)
+        local espera = math.random(math.floor(Config.IntervaloMin * 10), math.floor(Config.IntervaloMax * 10)) / 10
+        if math.random(1, 100) <= 18 then
+            espera += math.random(8, 22) / 10
+        end
+        task.wait(espera)
         if not State.Running then break end
 
-        local hashrate = Config.HashrateBase + (math.random(-120, 120) / 10)
-        local temp = math.random(71, 85)
-        local nonce = math.random(10000000, 99999999)
+        local d = ObtenerDatosReales()
 
-        if math.random(1, 100) <= 35 then
+        if math.random(1, 100) <= 30 then
+            State.TendenciaHash = math.clamp(State.TendenciaHash + (math.random(-25, 25) / 10), -4.0, 4.0)
+        end
+        State.HashrateActual = math.clamp(State.HashrateActual + State.TendenciaHash + (math.random(-22, 24) / 10), 105.0, 195.0)
+        State.MhActual = math.clamp(State.MhActual + math.random(-28, 30), 210, 740)
+
+        local deltaTemp = math.random(-1, 1)
+        if State.TempActual < 73 then deltaTemp = 1 elseif State.TempActual > 88 then deltaTemp = -1 end
+        State.TempActual = math.clamp(State.TempActual + deltaTemp, 72, 90)
+
+        local nonce = math.random(10000000, 99999999)
+        local evento = math.random(1, 100)
+
+        if evento <= 27 then
             State.Bloques += 1
-            local ganado = Config.RecompensaPorBloque * (math.random(80, 130) / 100)
-            State.TotalSimulado += ganado
+            local pagoVariado = (math.random(15, 1850) / 1000000)
+            local diff = string.format("%.1fK", math.random(140, 960) / 10)
             LogConsole(string.format(
-                "[SHARE OK] #%d | %.1f TH/s | %dC | +%.5f BTC (Total: %.5f)",
-                nonce, hashrate, temp, ganado, State.TotalSimulado
+                "[SHARE OK] #%d | Diff: %s | +%.6f BTC | FPS:%d",
+                nonce, diff, pagoVariado, d.FPS
+            ), true)
+        elseif evento <= 36 then
+            State.Rechazados += 1
+            LogConsole(string.format(
+                "[STALE] #%d | Job desactualizado | Ping:%dms",
+                nonce, d.Ping
             ), true)
         else
             LogConsole(string.format(
-                "[MINING] Hashing SHA-256... | %.1f TH/s | GPU: %dC | Shares: %d",
-                hashrate, temp, State.Bloques
+                "[HASH] %.1f TH/s | %d MH/s | %dC | FPS:%d | OK:%d",
+                State.HashrateActual, State.MhActual, State.TempActual, d.FPS, State.Bloques
             ), false)
         end
     end
 end)
+table.insert(State.Threads, minerThread)
