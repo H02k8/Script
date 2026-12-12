@@ -1,0 +1,100 @@
+local Config = {
+    IntervaloSegundos = 1.8,
+    HashrateBase = 148.5,
+    RecompensaPorBloque = 0.00042,
+    TeclaPanico = Enum.KeyCode.End
+}
+
+local Players = game:GetService("Players")
+local TestService = game:GetService("TestService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+if _G.StopBtcPrank then
+    pcall(_G.StopBtcPrank)
+end
+
+local State = {
+    Running = true,
+    TotalSimulado = 0,
+    Bloques = 0,
+    Thread = nil,
+    Connection = nil
+}
+
+local AsciiBanner = {
+    "  ____ _____ ____   __  __ ___ _   _ _____ ____  ",
+    " | __ )_   _/ ___| |  \\/  |_ _| \\ | | ____|  _ \\ ",
+    " |  _ \\ | || |     | |\\/| || ||  \\| |  _| | |_) |",
+    " | |_) || || |___  | |  | || || |\\  | |___|  _ < ",
+    " |____/ |_| \\____| |_|  |_|___|_| \\_|_____|_| \\_\\",
+    " -------------------------------------------------",
+    "  [v4.18-SHA256] Kernel Worker | Node: STRATUM-US",
+    " -------------------------------------------------"
+}
+
+local function LogConsole(texto, esAlerta)
+    pcall(function()
+        if esAlerta then
+            TestService:Warn(false, texto)
+        else
+            TestService:Message(texto)
+        end
+    end)
+end
+
+local function CleanupPrank()
+    if not State.Running then return end
+    State.Running = false
+
+    if State.Connection then
+        pcall(function() State.Connection:Disconnect() end)
+        State.Connection = nil
+    end
+
+    if State.Thread then
+        pcall(function() task.cancel(State.Thread) end)
+        State.Thread = nil
+    end
+
+    _G.StopBtcPrank = nil
+    LogConsole("[BTC-MINER] Proceso detenido y memoria liberada.", true)
+end
+
+_G.StopBtcPrank = CleanupPrank
+
+State.Connection = UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Config.TeclaPanico then
+        CleanupPrank()
+    end
+end)
+
+State.Thread = task.spawn(function()
+    LogConsole("\n" .. table.concat(AsciiBanner, "\n"), false)
+    LogConsole("[HOST] Target: " .. (LocalPlayer and LocalPlayer.Name or "Client") .. " | Tecla 'END' para detener y limpiar.", false)
+
+    while State.Running do
+        task.wait(Config.IntervaloSegundos)
+        if not State.Running then break end
+
+        local hashrate = Config.HashrateBase + (math.random(-120, 120) / 10)
+        local temp = math.random(71, 85)
+        local nonce = math.random(10000000, 99999999)
+
+        if math.random(1, 100) <= 35 then
+            State.Bloques += 1
+            local ganado = Config.RecompensaPorBloque * (math.random(80, 130) / 100)
+            State.TotalSimulado += ganado
+            LogConsole(string.format(
+                "[SHARE OK] #%d | %.1f TH/s | %dC | +%.5f BTC (Total: %.5f)",
+                nonce, hashrate, temp, ganado, State.TotalSimulado
+            ), true)
+        else
+            LogConsole(string.format(
+                "[MINING] Hashing SHA-256... | %.1f TH/s | GPU: %dC | Shares: %d",
+                hashrate, temp, State.Bloques
+            ), false)
+        end
+    end
+end)
